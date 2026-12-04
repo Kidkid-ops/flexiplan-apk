@@ -1,614 +1,1099 @@
 import json
 import os
-import uuid
 from datetime import datetime, timedelta
 
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.graphics import Color, RoundedRectangle
-from kivy.metrics import dp
+from kivy.graphics import Color, Line, RoundedRectangle
+from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
-from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
-from kivy.utils import platform
+from kivy.uix.widget import Widget
+from kivy.utils import get_color_from_hex, platform
 
-try:
-    from plyer import notification
-except ImportError:
-    notification = None
-
-# Agar keyboard HP tidak menutupi kolom input
-Window.softinput_mode = "below_target"
-Window.clearcolor = (0.95, 0.96, 0.98, 1)
-
-HARI_ID = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
-LABEL_KEPENTINGAN = {3: "Tinggi", 2: "Sedang", 1: "Rendah"}
+# Warna latar belakang jendela utama
+Window.clearcolor = get_color_from_hex("#F4F6FA")
 
 
-def make_label(text, font_size="14sp", bold=False, color=(0.12, 0.14, 0.18, 1), halign="left"):
-    lbl = Label(
-        text=text,
-        font_size=font_size,
-        bold=bold,
-        color=color,
-        halign=halign,
-        valign="middle",
-        size_hint_y=None,
-    )
-    lbl.bind(
-        width=lambda inst, w: setattr(inst, "text_size", (w, None)),
-        texture_size=lambda inst, ts: setattr(inst, "height", ts[1] + dp(4)),
-    )
-    return lbl
+def request_android_permissions():
+    """Meminta izin notifikasi dan getar secara otomatis di Android 13+."""
+    if platform == "android":
+        try:
+            from android.permissions import Permission, request_permissions
+            perms = [Permission.VIBRATE]
+            if hasattr(Permission, "POST_NOTIFICATIONS"):
+                perms.append(Permission.POST_NOTIFICATIONS)
+            else:
+                perms.append("android.permission.POST_NOTIFICATIONS")
+            request_permissions(perms)
+        except Exception as e:
+            print("Gagal meminta izin Android:", e)
+
+
+def send_native_notification(title, message, notif_id=101):
+    """Mengirim notifikasi native Android (mendukung API 26-34+) dengan fallback Plyer."""
+    if platform == "android":
+        try:
+            from jnius import autoclass
+
+            PythonActivity = autoclass("org.kivy.android.PythonActivity")
+            Context = autoclass("android.content.Context")
+            NotificationManager = autoclass("android.app.NotificationManager")
+            NotificationChannel = autoclass("android.app.NotificationChannel")
+            NotificationBuilder = autoclass("android.app.Notification$Builder")
+            BuildVersion = autoclass("android.os.Build$VERSION")
+
+            activity = PythonActivity.mActivity
+            context = activity.getApplicationContext()
+            nm = context.getSystemService(Context.NOTIFICATION_SERVICE)
+
+            channel_id = "flexiplan_reminder_channel"
+            channel_name = "Pengingat Jadwal FlexiPlan"
+
+            if BuildVersion.SDK_INT >= 26:
+                importance = NotificationManager.IMPORTANCE_HIGH
+                channel = NotificationChannel(channel_id, channel_name, importance)
+                channel.setDescription("Notifikasi pengingat kegiatan dan deadline FlexiPlan")
+                channel.enableVibration(True)
+                nm.createNotificationChannel(channel)
+                builder = NotificationBuilder(context, channel_id)
+            else:
+                builder = NotificationBuilder(context)
+
+            icon_id = context.getApplicationInfo().icon
+            builder.setSmallIcon(icon_id)
+            builder.setContentTitle(str(title))
+            builder.setContentText(str(message))
+            builder.setAutoCancel(True)
+
+            nm.notify(int(notif_id), builder.build())
+            return True
+        except Exception as e:
+            print("Error notifikasi native Android:", e)
+
+    try:
+        from plyer import notification
+
+        notification.notify(
+            title=str(title),
+            message=str(message),
+            app_name="FlexiPlan",
+            timeout=8,
+        )
+        return True
+    except Exception as e:
+        print("Error fallback notifikasi:", e)
+        return False
+
+
+class AutoLabel(Label):
+    """Label responsif yang otomatis menyesuaikan tinggi berdasarkan panjang teks."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.bind(width=self._update_width, texture_size=self._update_height)
+
+    def _update_width(self, instance, width):
+        if width > 0:
+            self.text_size = (width, None)
+
+    def _update_height(self, instance, tex_size):
+        if self.size_hint_y is None:
+            self.height = tex_size[1]
 
 
 class CardBox(BoxLayout):
-    def __init__(self, bg_color=(1, 1, 1, 1), radius=10, **kwargs):
+    """Kontainer berbentuk kartu modern dengan sudut membulat."""
+
+    def __init__(self, bg_hex="#FFFFFF", border_hex="#E2E8F0", radius=14, **kwargs):
         super().__init__(**kwargs)
+        self.bg_color = get_color_from_hex(bg_hex)
+        self.border_color = get_color_from_hex(border_hex) if border_hex else None
+        self.radius_val = dp(radius)
+
         with self.canvas.before:
-            Color(*bg_color)
-            self.rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(radius)])
-        self.bind(pos=self._update_rect, size=self._update_rect)
+            self._c_bg = Color(*self.bg_color)
+            self._rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[self.radius_val])
+            if self.border_color:
+                self._c_bd = Color(*self.border_color)
+                self._line = Line(
+                    rounded_rectangle=(self.x, self.y, self.width, self.height, self.radius_val),
+                    width=dp(1),
+                )
+        self.bind(pos=self._sync, size=self._sync)
 
-    def _update_rect(self, *args):
-        self.rect.pos = self.pos
-        self.rect.size = self.size
+    def _sync(self, *args):
+        self._rect.pos = self.pos
+        self._rect.size = self.size
+        if self.border_color:
+            self._line.rounded_rectangle = (self.x, self.y, self.width, self.height, self.radius_val)
 
 
-class FlexiPlanMobileApp(App):
+class StyledButton(Button):
+    """Tombol modern dengan sudut membulat dan efek tekan halus."""
+
+    def __init__(self, bg_hex="#4F46E5", text_hex="#FFFFFF", radius=10, **kwargs):
+        super().__init__(**kwargs)
+        self.background_normal = ""
+        self.background_down = ""
+        self.background_color = (0, 0, 0, 0)
+        self.color = get_color_from_hex(text_hex)
+        self.bold = True
+        self._normal_rgba = get_color_from_hex(bg_hex)
+        self._down_rgba = [max(0.0, c - 0.12) for c in self._normal_rgba[:3]] + [1.0]
+        self._r = dp(radius)
+
+        with self.canvas.before:
+            self._c = Color(*self._normal_rgba)
+            self._rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[self._r])
+        self.bind(pos=self._sync, size=self._sync, state=self._on_state)
+
+    def _sync(self, *args):
+        self._rect.pos = self.pos
+        self._rect.size = self.size
+
+    def _on_state(self, instance, value):
+        self._c.rgba = self._down_rgba if value == "down" else self._normal_rgba
+
+
+class FlexiPlanApp(App):
     def build(self):
         self.title = "FlexiPlan"
-        self.week_offset = 0
-        self.active_tab = "dashboard"
+        request_android_permissions()
 
-        # Minta izin notifikasi di Android 13+
-        if platform == "android":
-            try:
-                from android.permissions import request_permissions
-                request_permissions([
-                    "android.permission.POST_NOTIFICATIONS",
-                    "android.permission.VIBRATE",
-                ])
-            except Exception:
-                pass
+        self.data_file = os.path.join(self.user_data_dir, "flexiplan_tasks.json")
+        self.tasks = self.load_tasks()
+        self.current_tab = "dashboard"
+        self.schedule_filter = "Semua"
+        self.selected_urgency = "Normal"
 
-        self.data_file = os.path.join(self.user_data_dir, "flexiplan_data.json")
-        self.kegiatan_list = self.load_data()
-
-        # Layout Utama
-        root = BoxLayout(orientation="vertical")
+        # Tata letak akar
+        self.root_layout = BoxLayout(orientation="vertical")
 
         # 1. Header Atas
-        header = CardBox(bg_color=(0.12, 0.23, 0.54, 1), radius=0, size_hint_y=None, height=dp(56), padding=[dp(14), dp(8)])
+        header = CardBox(
+            bg_hex="#4F46E5",
+            border_hex=None,
+            radius=0,
+            orientation="vertical",
+            size_hint_y=None,
+            height=dp(74),
+            padding=[dp(18), dp(12), dp(18), dp(10)],
+            spacing=dp(2),
+        )
         header.add_widget(
             Label(
                 text="FlexiPlan",
-                font_size="20sp",
+                font_size=sp(21),
                 bold=True,
-                color=(1, 1, 1, 1),
+                color=get_color_from_hex("#FFFFFF"),
                 halign="left",
                 valign="middle",
+                text_size=(Window.width - dp(36), None),
             )
         )
-        btn_notif = Button(
-            text="Cek Notif",
-            size_hint_x=None,
-            width=dp(95),
-            background_normal="",
-            background_color=(0.96, 0.62, 0.04, 1),
-            color=(0.07, 0.09, 0.15, 1),
-            bold=True,
-            font_size="13sp",
+        header.add_widget(
+            Label(
+                text="Perencana Kegiatan Cerdas & Pengingat Fleksibel",
+                font_size=sp(12),
+                color=get_color_from_hex("#E0E7FF"),
+                halign="left",
+                valign="middle",
+                text_size=(Window.width - dp(36), None),
+            )
         )
-        btn_notif.bind(on_release=lambda *_: self.cek_pengingat(kirim_notif=True, tampil_popup=True))
-        header.add_widget(btn_notif)
-        root.add_widget(header)
+        self.root_layout.add_widget(header)
 
-        # 2. Area Konten Dinamis
-        self.content_area = BoxLayout(orientation="vertical", padding=dp(10))
-        root.add_widget(self.content_area)
+        # 2. Area Konten Utama (Scrollable)
+        self.scroll = ScrollView(do_scroll_x=False, bar_width=dp(3))
+        self.content_box = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            padding=[dp(14), dp(14), dp(14), dp(24)],
+            spacing=dp(12),
+        )
+        self.content_box.bind(minimum_height=self.content_box.setter("height"))
+        self.scroll.add_widget(self.content_box)
+        self.root_layout.add_widget(self.scroll)
 
-        # 3. Navigasi Bawah (3 Tab)
-        nav_bar = BoxLayout(size_hint_y=None, height=dp(54), spacing=dp(2), padding=[dp(4), dp(4)])
+        # 3. Bilah Navigasi Bawah (4 Tab)
+        nav_bar = CardBox(
+            bg_hex="#FFFFFF",
+            border_hex="#CBD5E1",
+            radius=0,
+            orientation="horizontal",
+            size_hint_y=None,
+            height=dp(60),
+            padding=[dp(8), dp(8), dp(8), dp(8)],
+            spacing=dp(6),
+        )
         self.nav_buttons = {}
         tabs = [
-            ("dashboard", "Dashboard"),
-            ("kegiatan", "Kegiatan & Tugas"),
-            ("mingguan", "Jadwal Minggu"),
+            ("dashboard", "Beranda"),
+            ("add", "+ Tambah"),
+            ("weekly", "Mingguan"),
+            ("guide", "Panduan"),
         ]
         for key, label in tabs:
-            btn = Button(
+            btn = StyledButton(
                 text=label,
-                background_normal="",
-                background_color=(0.15, 0.39, 0.92, 1),
-                color=(1, 1, 1, 1),
-                bold=True,
-                font_size="13sp",
+                font_size=sp(12.5),
+                bg_hex="#4F46E5" if key == self.current_tab else "#F1F5F9",
+                text_hex="#FFFFFF" if key == self.current_tab else "#475569",
+                radius=10,
             )
             btn.bind(on_release=lambda inst, k=key: self.switch_tab(k))
             self.nav_buttons[key] = btn
             nav_bar.add_widget(btn)
 
-        root.add_widget(nav_bar)
+        self.root_layout.add_widget(nav_bar)
 
-        self.switch_tab("dashboard")
+        # Render halaman awal & aktifkan pengecekan pengingat tiap 15 detik
+        self.render_current_tab()
+        Clock.schedule_interval(self.check_reminders, 15)
+        return self.root_layout
 
-        # Cek pengingat otomatis 1 detik setelah aplikasi terbuka
-        Clock.schedule_once(lambda dt: self.cek_pengingat(kirim_notif=True, tampil_popup=False), 1.0)
-        return root
+    # ---------------- PENYIMPANAN & LOGIKA PRIORITAS ----------------
 
-    # ================= FITUR 8: PENYIMPANAN DATA =================
-    def load_data(self):
+    def load_tasks(self):
         if os.path.exists(self.data_file):
             try:
                 with open(self.data_file, "r", encoding="utf-8") as f:
                     return json.load(f)
-            except (json.JSONDecodeError, IOError):
-                return []
-
-        today = datetime.now().date()
-        sample = [
-            {
-                "id": str(uuid.uuid4())[:8],
-                "nama": "Presentasi Kelompok Desain Produk",
-                "kategori": "Kuliah",
-                "tanggal": today.strftime("%Y-%m-%d"),
-                "jam": "10:00",
-                "deadline": (today + timedelta(days=1)).strftime("%Y-%m-%d"),
-                "kepentingan": 3,
-                "status": "Belum Selesai",
-            },
-            {
-                "id": str(uuid.uuid4())[:8],
-                "nama": "Laporan Tugas Mingguan",
-                "kategori": "Tugas",
-                "tanggal": (today + timedelta(days=1)).strftime("%Y-%m-%d"),
-                "jam": "14:00",
-                "deadline": (today + timedelta(days=2)).strftime("%Y-%m-%d"),
-                "kepentingan": 2,
-                "status": "Belum Selesai",
-            },
-        ]
-        self.kegiatan_list = sample
-        self.save_data()
-        return sample
-
-    def save_data(self):
-        with open(self.data_file, "w", encoding="utf-8") as f:
-            json.dump(self.kegiatan_list, f, indent=2, ensure_ascii=False)
-
-    # ================= FITUR 3: PRIORITAS OTOMATIS =================
-    def hitung_skor_prioritas(self, item):
-        today = datetime.now().date()
-        try:
-            dl = datetime.strptime(item["deadline"], "%Y-%m-%d").date()
-            sisa_hari = (dl - today).days
-        except ValueError:
-            sisa_hari = 99
-        skor = (int(item["kepentingan"]) * 10) - sisa_hari
-        return skor, sisa_hari
-
-    def get_sorted_kegiatan(self):
-        def sort_key(item):
-            status_order = 0 if item["status"] == "Belum Selesai" else 1
-            skor, _ = self.hitung_skor_prioritas(item)
-            return (status_order, -skor, item["tanggal"], item["jam"])
-
-        return sorted(self.kegiatan_list, key=sort_key)
-
-    # ================= NAVIGASI TAB =================
-    def switch_tab(self, tab_name):
-        self.active_tab = tab_name
-        for key, btn in self.nav_buttons.items():
-            if key == tab_name:
-                btn.background_color = (0.12, 0.23, 0.54, 1)
-            else:
-                btn.background_color = (0.39, 0.45, 0.55, 1)
-
-        self.content_area.clear_widgets()
-        if tab_name == "dashboard":
-            self.render_dashboard()
-        elif tab_name == "kegiatan":
-            self.render_kegiatan()
-        elif tab_name == "mingguan":
-            self.render_mingguan()
-
-    # ================= FITUR 1 & 5: DASHBOARD & PENGINGAT =================
-    def render_dashboard(self):
-        scroll = ScrollView()
-        container = BoxLayout(orientation="vertical", spacing=dp(10), size_hint_y=None)
-        container.bind(minimum_height=container.setter("height"))
-
-        sorted_data = self.get_sorted_kegiatan()
-        mendesak = self.get_deadline_mendesak()
-        total = len(sorted_data)
-        selesai = sum(1 for x in sorted_data if x["status"] == "Selesai")
-        belum = total - selesai
-
-        # Grid 2x2 Kartu Statistik
-        stats_grid = GridLayout(cols=2, spacing=dp(8), size_hint_y=None, height=dp(150))
-        stat_items = [
-            ("Total Kegiatan", str(total), (0.15, 0.39, 0.92, 1)),
-            ("Belum Selesai", str(belum), (0.85, 0.47, 0.02, 1)),
-            ("Sudah Selesai", str(selesai), (0.02, 0.59, 0.41, 1)),
-            ("Deadline <= 2 Hari", str(len(mendesak)), (0.86, 0.15, 0.15, 1)),
-        ]
-        for judul, angka, warna in stat_items:
-            card = CardBox(bg_color=(1, 1, 1, 1), orientation="vertical", padding=dp(10))
-            card.add_widget(make_label(judul, font_size="12sp", bold=True, color=(0.4, 0.45, 0.5, 1)))
-            card.add_widget(make_label(angka, font_size="24sp", bold=True, color=warna))
-            stats_grid.add_widget(card)
-        container.add_widget(stats_grid)
-
-        # Panel Pengingat Deadline
-        rem_card = CardBox(
-            bg_color=(0.99, 0.95, 0.95, 1),
-            orientation="vertical",
-            padding=dp(12),
-            spacing=dp(6),
-            size_hint_y=None,
-        )
-        rem_card.bind(minimum_height=rem_card.setter("height"))
-        rem_card.add_widget(
-            make_label("Pengingat Deadline Dekat (<= 2 Hari)", font_size="15sp", bold=True, color=(0.72, 0.11, 0.11, 1))
-        )
-        if not mendesak:
-            rem_card.add_widget(make_label("Tidak ada deadline mendesak.", font_size="13sp"))
-        else:
-            for item, sisa in mendesak:
-                tag = "TERLEWAT" if sisa < 0 else ("HARI INI" if sisa == 0 else f"H-{sisa}")
-                rem_card.add_widget(
-                    make_label(
-                        f"• [{tag}] {item['nama']} (DL: {item['deadline']})",
-                        font_size="13sp",
-                        color=(0.5, 0.1, 0.1, 1),
-                    )
-                )
-        container.add_widget(rem_card)
-
-        # Panel Urutan Prioritas Utama
-        prio_card = CardBox(
-            bg_color=(1, 1, 1, 1),
-            orientation="vertical",
-            padding=dp(12),
-            spacing=dp(6),
-            size_hint_y=None,
-        )
-        prio_card.bind(minimum_height=prio_card.setter("height"))
-        prio_card.add_widget(
-            make_label("Urutan Prioritas Utama", font_size="15sp", bold=True, color=(0.12, 0.23, 0.54, 1))
-        )
-        belum_list = [x for x in sorted_data if x["status"] == "Belum Selesai"]
-        if not belum_list:
-            prio_card.add_widget(make_label("Semua kegiatan sudah selesai!", font_size="13sp"))
-        else:
-            for idx, item in enumerate(belum_list[:6], start=1):
-                skor, _ = self.hitung_skor_prioritas(item)
-                prio_card.add_widget(
-                    make_label(
-                        f"#{idx} (Skor {skor}) {item['nama']} [{LABEL_KEPENTINGAN[item['kepentingan']]}]",
-                        font_size="13sp",
-                    )
-                )
-        container.add_widget(prio_card)
-
-        scroll.add_widget(container)
-        self.content_area.add_widget(scroll)
-
-    # ================= FITUR 2, 3, 6, 7: KELOLA KEGIATAN =================
-    def render_kegiatan(self):
-        btn_tambah = Button(
-            text="+ Tambah Kegiatan Baru",
-            size_hint_y=None,
-            height=dp(46),
-            background_normal="",
-            background_color=(0.15, 0.39, 0.92, 1),
-            color=(1, 1, 1, 1),
-            bold=True,
-            font_size="15sp",
-        )
-        btn_tambah.bind(on_release=lambda *_: self.buka_popup_form())
-        self.content_area.add_widget(btn_tambah)
-
-        scroll = ScrollView()
-        container = BoxLayout(orientation="vertical", spacing=dp(8), padding=[0, dp(8), 0, dp(8)], size_hint_y=None)
-        container.bind(minimum_height=container.setter("height"))
-
-        sorted_data = self.get_sorted_kegiatan()
-        if not sorted_data:
-            container.add_widget(make_label("Belum ada kegiatan. Tekan tombol di atas untuk menambah.", halign="center"))
-
-        for item in sorted_data:
-            skor, _ = self.hitung_skor_prioritas(item)
-            is_done = item["status"] == "Selesai"
-            bg = (0.93, 0.97, 0.94, 1) if is_done else (1, 1, 1, 1)
-
-            card = CardBox(bg_color=bg, orientation="vertical", padding=dp(10), spacing=dp(6), size_hint_y=None)
-            card.bind(minimum_height=card.setter("height"))
-
-            badge_prio = "SELESAI" if is_done else f"Skor Prioritas: {skor} ({LABEL_KEPENTINGAN[item['kepentingan']]})"
-            card.add_widget(make_label(badge_prio, font_size="12sp", bold=True, color=(0.15, 0.39, 0.92, 1)))
-            card.add_widget(make_label(item["nama"], font_size="15sp", bold=True))
-            card.add_widget(
-                make_label(
-                    f"{item['kategori']} | Jadwal: {item['tanggal']} ({item['jam']}) | DL: {item['deadline']}",
-                    font_size="12sp",
-                    color=(0.35, 0.4, 0.45, 1),
-                )
-            )
-
-            # Baris Tombol Aksi: Status, Reschedule, Hapus
-            btn_row = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(6))
-
-            btn_status = Button(
-                text="Batal Selesai" if is_done else "Tandai Selesai",
-                background_normal="",
-                background_color=(0.02, 0.59, 0.41, 1),
-                font_size="12sp",
-                bold=True,
-            )
-            btn_status.bind(on_release=lambda inst, x=item: self.toggle_status(x["id"]))
-
-            btn_res = Button(
-                text="Reschedule",
-                background_normal="",
-                background_color=(0.85, 0.47, 0.02, 1),
-                font_size="12sp",
-                bold=True,
-            )
-            btn_res.bind(on_release=lambda inst, x=item: self.buka_popup_reschedule(x))
-
-            btn_del = Button(
-                text="Hapus",
-                size_hint_x=0.6,
-                background_normal="",
-                background_color=(0.86, 0.15, 0.15, 1),
-                font_size="12sp",
-                bold=True,
-            )
-            btn_del.bind(on_release=lambda inst, x=item: self.hapus_kegiatan(x["id"]))
-
-            btn_row.add_widget(btn_status)
-            btn_row.add_widget(btn_res)
-            btn_row.add_widget(btn_del)
-            card.add_widget(btn_row)
-
-            container.add_widget(card)
-
-        scroll.add_widget(container)
-        self.content_area.add_widget(scroll)
-
-    # ================= FITUR 4: JADWAL MINGGUAN (SENIN - MINGGU) =================
-    def render_mingguan(self):
-        today = datetime.now().date()
-        senin = today - timedelta(days=today.weekday()) + timedelta(weeks=self.week_offset)
-        minggu = senin + timedelta(days=6)
-
-        nav = BoxLayout(size_hint_y=None, height=dp(42), spacing=dp(6))
-        btn_prev = Button(text="< Lalu", size_hint_x=0.25, font_size="12sp")
-        btn_prev.bind(on_release=lambda *_: self.ganti_minggu(-1))
-
-        lbl_range = Label(
-            text=f"{senin.strftime('%d %b')} - {minggu.strftime('%d %b %Y')}",
-            bold=True,
-            color=(0.12, 0.23, 0.54, 1),
-            font_size="14sp",
-        )
-
-        btn_next = Button(text="Depan >", size_hint_x=0.25, font_size="12sp")
-        btn_next.bind(on_release=lambda *_: self.ganti_minggu(1))
-
-        nav.add_widget(btn_prev)
-        nav.add_widget(lbl_range)
-        nav.add_widget(btn_next)
-        self.content_area.add_widget(nav)
-
-        scroll = ScrollView()
-        container = BoxLayout(orientation="vertical", spacing=dp(8), padding=[0, dp(8), 0, dp(8)], size_hint_y=None)
-        container.bind(minimum_height=container.setter("height"))
-
-        for i in range(7):
-            tgl_hari = senin + timedelta(days=i)
-            tgl_str = tgl_hari.strftime("%Y-%m-%d")
-            is_today = tgl_hari == today
-
-            card = CardBox(
-                bg_color=(0.93, 0.96, 1, 1) if is_today else (1, 1, 1, 1),
-                orientation="vertical",
-                padding=dp(10),
-                spacing=dp(4),
-                size_hint_y=None,
-            )
-            card.bind(minimum_height=card.setter("height"))
-
-            judul_hari = f"{HARI_ID[i]}, {tgl_hari.strftime('%d %b %Y')}" + (" (Hari Ini)" if is_today else "")
-            card.add_widget(make_label(judul_hari, font_size="14sp", bold=True, color=(0.12, 0.23, 0.54, 1)))
-
-            items_hari = sorted([x for x in self.kegiatan_list if x["tanggal"] == tgl_str], key=lambda x: x["jam"])
-            if not items_hari:
-                card.add_widget(make_label("- Tidak ada kegiatan -", font_size="12sp", color=(0.5, 0.55, 0.6, 1)))
-            else:
-                for it in items_hari:
-                    cek = "[SELESAI]" if it["status"] == "Selesai" else "[BELUM]"
-                    card.add_widget(
-                        make_label(f"{cek} {it['jam']} — {it['nama']} ({it['kategori']})", font_size="13sp")
-                    )
-
-            container.add_widget(card)
-
-        scroll.add_widget(container)
-        self.content_area.add_widget(scroll)
-
-    # ================= POPUP FORM TAMBAH & RESCHEDULE =================
-    def buka_popup_form(self):
-        today_str = datetime.now().strftime("%Y-%m-%d")
-        tmrw_str = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
-
-        box = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(12))
-        inp_nama = TextInput(hint_text="Nama kegiatan / tugas", multiline=False, size_hint_y=None, height=dp(40))
-        spn_kat = Spinner(
-            text="Tugas",
-            values=("Kuliah", "Tugas", "Organisasi", "Kerja/Part-time", "Pribadi"),
-            size_hint_y=None,
-            height=dp(40),
-        )
-        spn_kep = Spinner(
-            text="3 - Tinggi",
-            values=("3 - Tinggi", "2 - Sedang", "1 - Rendah"),
-            size_hint_y=None,
-            height=dp(40),
-        )
-        inp_tgl = TextInput(text=today_str, hint_text="Tanggal (YYYY-MM-DD)", multiline=False, size_hint_y=None, height=dp(40))
-        inp_jam = TextInput(text="09:00", hint_text="Jam (HH:MM)", multiline=False, size_hint_y=None, height=dp(40))
-        inp_dl = TextInput(text=tmrw_str, hint_text="Deadline (YYYY-MM-DD)", multiline=False, size_hint_y=None, height=dp(40))
-
-        for w in [inp_nama, spn_kat, spn_kep, inp_tgl, inp_jam, inp_dl]:
-            box.add_widget(w)
-
-        btn_simpan = Button(text="Simpan Kegiatan", size_hint_y=None, height=dp(44), background_color=(0.15, 0.39, 0.92, 1), bold=True)
-        box.add_widget(btn_simpan)
-
-        popup = Popup(title="Tambah Kegiatan Baru", content=box, size_hint=(0.92, 0.82))
-
-        def simpan(*_):
-            nama = inp_nama.text.strip()
-            tgl = inp_tgl.text.strip()
-            jam = inp_jam.text.strip()
-            dl = inp_dl.text.strip()
-            if not nama or not self.validasi_tanggal_jam(tgl, jam, dl):
-                self.tampil_pesan("Input Tidak Valid", "Isi nama kegiatan dan gunakan format YYYY-MM-DD serta HH:MM.")
-                return
-            self.kegiatan_list.append(
-                {
-                    "id": str(uuid.uuid4())[:8],
-                    "nama": nama,
-                    "kategori": spn_kat.text,
-                    "tanggal": tgl,
-                    "jam": jam,
-                    "deadline": dl,
-                    "kepentingan": int(spn_kep.text.split(" - ")[0]),
-                    "status": "Belum Selesai",
-                }
-            )
-            self.save_data()
-            popup.dismiss()
-            self.switch_tab("kegiatan")
-
-        btn_simpan.bind(on_release=simpan)
-        popup.open()
-
-    def buka_popup_reschedule(self, item):
-        box = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(12))
-        box.add_widget(make_label(f"Ubah Jadwal: {item['nama']}", bold=True, color=(1, 1, 1, 1)))
-
-        inp_tgl = TextInput(text=item["tanggal"], hint_text="Tanggal Baru (YYYY-MM-DD)", multiline=False, size_hint_y=None, height=dp(40))
-        inp_jam = TextInput(text=item["jam"], hint_text="Jam Baru (HH:MM)", multiline=False, size_hint_y=None, height=dp(40))
-        inp_dl = TextInput(text=item["deadline"], hint_text="Deadline Baru (YYYY-MM-DD)", multiline=False, size_hint_y=None, height=dp(40))
-
-        box.add_widget(inp_tgl)
-        box.add_widget(inp_jam)
-        box.add_widget(inp_dl)
-
-        btn_save = Button(text="Simpan Perubahan", size_hint_y=None, height=dp(44), background_color=(0.85, 0.47, 0.02, 1), bold=True)
-        box.add_widget(btn_save)
-
-        popup = Popup(title="Reschedule Kegiatan", content=box, size_hint=(0.9, 0.62))
-
-        def simpan(*_):
-            tgl, jam, dl = inp_tgl.text.strip(), inp_jam.text.strip(), inp_dl.text.strip()
-            if not self.validasi_tanggal_jam(tgl, jam, dl):
-                self.tampil_pesan("Format Salah", "Gunakan format YYYY-MM-DD dan HH:MM.")
-                return
-            item["tanggal"] = tgl
-            item["jam"] = jam
-            item["deadline"] = dl
-            self.save_data()
-            popup.dismiss()
-            self.switch_tab("kegiatan")
-
-        btn_save.bind(on_release=simpan)
-        popup.open()
-
-    # ================= AKSI & HELPER =================
-    def validasi_tanggal_jam(self, tanggal, jam, deadline):
-        try:
-            datetime.strptime(tanggal, "%Y-%m-%d")
-            datetime.strptime(deadline, "%Y-%m-%d")
-            datetime.strptime(jam, "%H:%M")
-            return True
-        except ValueError:
-            return False
-
-    def toggle_status(self, item_id):
-        for item in self.kegiatan_list:
-            if item["id"] == item_id:
-                item["status"] = "Selesai" if item["status"] == "Belum Selesai" else "Belum Selesai"
-                break
-        self.save_data()
-        self.switch_tab("kegiatan")
-
-    def hapus_kegiatan(self, item_id):
-        self.kegiatan_list = [x for x in self.kegiatan_list if x["id"] != item_id]
-        self.save_data()
-        self.switch_tab("kegiatan")
-
-    def ganti_minggu(self, delta):
-        self.week_offset += delta
-        self.switch_tab("mingguan")
-
-    def get_deadline_mendesak(self):
-        mendesak = []
-        for item in self.get_sorted_kegiatan():
-            if item["status"] == "Belum Selesai":
-                _, sisa = self.hitung_skor_prioritas(item)
-                if sisa <= 2:
-                    mendesak.append((item, sisa))
-        return mendesak
-
-    # ================= FITUR 5: NOTIFIKASI HP (PLYER) =================
-    def cek_pengingat(self, kirim_notif=True, tampil_popup=False):
-        mendesak = self.get_deadline_mendesak()
-        if not mendesak:
-            if tampil_popup:
-                self.tampil_pesan("Aman!", "Tidak ada deadline mendesak dalam 2 hari ke depan.")
-            return
-
-        baris = []
-        for item, sisa in mendesak:
-            ket = f"TERLEWAT {abs(sisa)} hari" if sisa < 0 else ("HARI INI!" if sisa == 0 else f"H-{sisa}")
-            baris.append(f"• {item['nama']} ({ket})")
-        pesan_gabungan = "\n".join(baris)
-
-        # Kirim notifikasi ke status bar HP Android
-        if kirim_notif and notification is not None:
-            try:
-                notification.notify(
-                    title=f"FlexiPlan: {len(mendesak)} Deadline Dekat!",
-                    message=pesan_gabungan[:240],
-                    app_name="FlexiPlan",
-                    timeout=10,
-                )
             except Exception:
                 pass
 
-        if tampil_popup:
-            self.tampil_pesan("Pengingat Deadline", pesan_gabungan)
+        # Contoh kegiatan awal agar tampilan langsung informatif saat pertama dibuka
+        now = datetime.now()
+        sample_1 = (now + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
+        sample_2 = (now + timedelta(days=2)).strftime("%Y-%m-%d 09:00")
+        default_tasks = [
+            {
+                "id": 1,
+                "title": "Menyelesaikan Laporan & Evaluasi Harian",
+                "category": "Akademik / Kerja",
+                "deadline": sample_1,
+                "urgency": "Penting",
+                "status": "Aktif",
+                "notified_pre": False,
+                "notified_due": False,
+            },
+            {
+                "id": 2,
+                "title": "Menyusun Target Rencana Mingguan",
+                "category": "Pribadi",
+                "deadline": sample_2,
+                "urgency": "Normal",
+                "status": "Aktif",
+                "notified_pre": False,
+                "notified_due": False,
+            },
+        ]
+        self.save_tasks(default_tasks)
+        return default_tasks
 
-    def tampil_pesan(self, judul, isi):
-        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
-        box.add_widget(make_label(isi, color=(1, 1, 1, 1)))
-        btn = Button(text="Tutup", size_hint_y=None, height=dp(40))
-        box.add_widget(btn)
-        pop = Popup(title=judul, content=box, size_hint=(0.85, 0.45))
-        btn.bind(on_release=pop.dismiss)
-        pop.open()
+    def save_tasks(self, data=None):
+        if data is not None:
+            self.tasks = data
+        try:
+            os.makedirs(os.path.dirname(self.data_file), exist_ok=True)
+            with open(self.data_file, "w", encoding="utf-8") as f:
+                json.dump(self.tasks, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            print("Gagal menyimpan data JSON:", e)
+
+    def calculate_priority(self, task):
+        """Menghitung skor & label prioritas otomatis berdasarkan sisa waktu dan urgensi."""
+        try:
+            dt = datetime.strptime(task["deadline"], "%Y-%m-%d %H:%M")
+            hours_left = (dt - datetime.now()).total_seconds() / 3600.0
+        except Exception:
+            hours_left = 72.0
+
+        urgency = task.get("urgency", "Normal")
+
+        if hours_left <= 24 or (hours_left <= 36 and urgency == "Penting"):
+            return (1, "Mendesak", "#FEE2E2", "#DC2626")
+        elif hours_left <= 72 or urgency == "Penting":
+            return (2, "Penting", "#FEF3C7", "#D97706")
+        else:
+            return (3, "Normal", "#DCFCE7", "#16A34A")
+
+    def get_sorted_tasks(self, only_active=False):
+        filtered = [
+            t for t in self.tasks if (not only_active or t.get("status") == "Aktif")
+        ]
+        return sorted(
+            filtered,
+            key=lambda t: (
+                0 if t.get("status") == "Aktif" else 1,
+                self.calculate_priority(t)[0],
+                t.get("deadline", "9999-12-31 23:59"),
+            ),
+        )
+
+    # ---------------- NAVIGASI TAB ----------------
+
+    def switch_tab(self, tab_key):
+        self.current_tab = tab_key
+        for k, btn in self.nav_buttons.items():
+            is_active = k == tab_key
+            btn._normal_rgba = get_color_from_hex("#4F46E5" if is_active else "#F1F5F9")
+            btn._down_rgba = [max(0.0, c - 0.12) for c in btn._normal_rgba[:3]] + [1.0]
+            btn._c.rgba = btn._normal_rgba
+            btn.color = get_color_from_hex("#FFFFFF" if is_active else "#475569")
+        self.scroll.scroll_y = 1.0
+        self.render_current_tab()
+
+    def render_current_tab(self):
+        self.content_box.clear_widgets()
+        if self.current_tab == "dashboard":
+            self.build_dashboard_view()
+        elif self.current_tab == "add":
+            self.build_add_view()
+        elif self.current_tab == "weekly":
+            self.build_weekly_view()
+        elif self.current_tab == "guide":
+            self.build_guide_view()
+
+    # ---------------- 1. TAMPILAN BERANDA (DASHBOARD) ----------------
+
+    def build_dashboard_view(self):
+        active_tasks = [t for t in self.tasks if t.get("status") == "Aktif"]
+        done_tasks = [t for t in self.tasks if t.get("status") == "Selesai"]
+        urgent_count = sum(
+            1 for t in active_tasks if self.calculate_priority(t)[1] == "Mendesak"
+        )
+
+        # Kartu Ringkasan Statistik
+        stats_grid = GridLayout(cols=3, spacing=dp(8), size_hint_y=None, height=dp(82))
+        stat_items = [
+            ("Aktif", str(len(active_tasks)), "#EEF2FF", "#4F46E5"),
+            ("Mendesak", str(urgent_count), "#FEF2F2", "#DC2626"),
+            ("Selesai", str(len(done_tasks)), "#ECFDF5", "#059669"),
+        ]
+        for label_txt, num_txt, bg, fg in stat_items:
+            card = CardBox(
+                bg_hex=bg,
+                border_hex=bg,
+                radius=12,
+                orientation="vertical",
+                padding=[dp(8), dp(10), dp(8), dp(10)],
+            )
+            card.add_widget(
+                Label(
+                    text=num_txt,
+                    font_size=sp(22),
+                    bold=True,
+                    color=get_color_from_hex(fg),
+                )
+            )
+            card.add_widget(
+                Label(
+                    text=label_txt,
+                    font_size=sp(12),
+                    bold=True,
+                    color=get_color_from_hex("#475569"),
+                )
+            )
+            stats_grid.add_widget(card)
+        self.content_box.add_widget(stats_grid)
+
+        # Baris Tombol Aksi Cepat
+        quick_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(44), spacing=dp(8))
+        btn_new = StyledButton(
+            text="+ Kegiatan Baru",
+            font_size=sp(13),
+            bg_hex="#4F46E5",
+            text_hex="#FFFFFF",
+            radius=10,
+        )
+        btn_new.bind(on_release=lambda x: self.switch_tab("add"))
+
+        btn_test_notif = StyledButton(
+            text="Tes Notifikasi",
+            font_size=sp(13),
+            bg_hex="#0EA5E9",
+            text_hex="#FFFFFF",
+            radius=10,
+        )
+        btn_test_notif.bind(on_release=self.trigger_test_notification)
+
+        quick_row.add_widget(btn_new)
+        quick_row.add_widget(btn_test_notif)
+        self.content_box.add_widget(quick_row)
+
+        # Judul Bagian Prioritas
+        self.content_box.add_widget(
+            AutoLabel(
+                text="Daftar Prioritas Teratas",
+                font_size=sp(16),
+                bold=True,
+                color=get_color_from_hex("#1E293B"),
+                size_hint_y=None,
+                halign="left",
+            )
+        )
+
+        sorted_active = self.get_sorted_tasks(only_active=True)
+        if not sorted_active:
+            empty_card = CardBox(
+                bg_hex="#FFFFFF",
+                border_hex="#E2E8F0",
+                radius=14,
+                orientation="vertical",
+                size_hint_y=None,
+                padding=dp(18),
+                spacing=dp(6),
+            )
+            empty_card.bind(minimum_height=empty_card.setter("height"))
+            empty_card.add_widget(
+                AutoLabel(
+                    text="Semua kegiatan aktif sudah selesai!",
+                    font_size=sp(14.5),
+                    bold=True,
+                    color=get_color_from_hex("#1E293B"),
+                    size_hint_y=None,
+                    halign="center",
+                )
+            )
+            empty_card.add_widget(
+                AutoLabel(
+                    text="Ketuk '+ Kegiatan Baru' untuk menambahkan jadwal berikutnya.",
+                    font_size=sp(12.5),
+                    color=get_color_from_hex("#64748B"),
+                    size_hint_y=None,
+                    halign="center",
+                )
+            )
+            self.content_box.add_widget(empty_card)
+        else:
+            for task in sorted_active:
+                self.content_box.add_widget(self.create_task_card(task))
+
+    def create_task_card(self, task):
+        _, prio_label, badge_bg, badge_fg = self.calculate_priority(task)
+        is_done = task.get("status") == "Selesai"
+
+        card = CardBox(
+            bg_hex="#F8FAFC" if is_done else "#FFFFFF",
+            border_hex="#E2E8F0",
+            radius=14,
+            orientation="vertical",
+            size_hint_y=None,
+            padding=dp(14),
+            spacing=dp(8),
+        )
+        card.bind(minimum_height=card.setter("height"))
+
+        # Baris Atas: Kategori & Lencana Prioritas
+        top_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(26), spacing=dp(8))
+        cat_lbl = Label(
+            text=task.get("category", "Umum"),
+            font_size=sp(11.5),
+            bold=True,
+            color=get_color_from_hex("#64748B"),
+            halign="left",
+            valign="middle",
+        )
+        cat_lbl.bind(size=lambda inst, val: setattr(inst, "text_size", val))
+
+        badge_text = "Selesai" if is_done else prio_label
+        badge = CardBox(
+            bg_hex="#E2E8F0" if is_done else badge_bg,
+            border_hex=None,
+            radius=8,
+            size_hint=(None, None),
+            size=(dp(86), dp(24)),
+        )
+        badge.add_widget(
+            Label(
+                text=badge_text,
+                font_size=sp(11),
+                bold=True,
+                color=get_color_from_hex("#475569" if is_done else badge_fg),
+            )
+        )
+        top_row.add_widget(cat_lbl)
+        top_row.add_widget(badge)
+        card.add_widget(top_row)
+
+        # Judul Kegiatan
+        card.add_widget(
+            AutoLabel(
+                text=task.get("title", "-"),
+                font_size=sp(15),
+                bold=True,
+                color=get_color_from_hex("#64748B" if is_done else "#1E293B"),
+                size_hint_y=None,
+                halign="left",
+            )
+        )
+
+        # Informasi Deadline & Status
+        card.add_widget(
+            AutoLabel(
+                text=f"Tenggat: {task.get('deadline', '-')}   |   Status: {task.get('status', 'Aktif')}",
+                font_size=sp(12),
+                color=get_color_from_hex("#475569"),
+                size_hint_y=None,
+                halign="left",
+            )
+        )
+
+        # Tombol Aksi Kartu
+        btn_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(36), spacing=dp(6))
+
+        if not is_done:
+            btn_done = StyledButton(
+                text="Selesai",
+                font_size=sp(12),
+                bg_hex="#10B981",
+                text_hex="#FFFFFF",
+                radius=8,
+            )
+            btn_done.bind(on_release=lambda x, tid=task["id"]: self.mark_task_done(tid))
+
+            btn_resched = StyledButton(
+                text="Reschedule",
+                font_size=sp(12),
+                bg_hex="#F59E0B",
+                text_hex="#FFFFFF",
+                radius=8,
+            )
+            btn_resched.bind(on_release=lambda x, t=task: self.open_reschedule_popup(t))
+
+            btn_row.add_widget(btn_done)
+            btn_row.add_widget(btn_resched)
+
+        btn_del = StyledButton(
+            text="Hapus",
+            font_size=sp(12),
+            bg_hex="#EF4444",
+            text_hex="#FFFFFF",
+            radius=8,
+            size_hint_x=0.65 if not is_done else 1.0,
+        )
+        btn_del.bind(on_release=lambda x, tid=task["id"]: self.delete_task(tid))
+        btn_row.add_widget(btn_del)
+
+        card.add_widget(btn_row)
+        return card
+
+    # ---------------- 2. TAMPILAN TAMBAH KEGIATAN ----------------
+
+    def build_add_view(self):
+        form_card = CardBox(
+            bg_hex="#FFFFFF",
+            border_hex="#E2E8F0",
+            radius=14,
+            orientation="vertical",
+            size_hint_y=None,
+            padding=dp(16),
+            spacing=dp(10),
+        )
+        form_card.bind(minimum_height=form_card.setter("height"))
+
+        form_card.add_widget(
+            AutoLabel(
+                text="Tambah Kegiatan Baru",
+                font_size=sp(17),
+                bold=True,
+                color=get_color_from_hex("#1E293B"),
+                size_hint_y=None,
+                halign="left",
+            )
+        )
+
+        # Input Nama Kegiatan
+        form_card.add_widget(
+            AutoLabel(
+                text="Nama Kegiatan",
+                font_size=sp(12.5),
+                bold=True,
+                color=get_color_from_hex("#334155"),
+                size_hint_y=None,
+                halign="left",
+            )
+        )
+        self.inp_title = TextInput(
+            hint_text="Contoh: Mengajar Kelas VIII / Revisi Bab 3",
+            multiline=False,
+            size_hint_y=None,
+            height=dp(44),
+            padding=[dp(12), dp(11), dp(12), dp(11)],
+            font_size=sp(13.5),
+            background_color=get_color_from_hex("#F8FAFC"),
+            foreground_color=get_color_from_hex("#1E293B"),
+        )
+        form_card.add_widget(self.inp_title)
+
+        # Input Kategori
+        form_card.add_widget(
+            AutoLabel(
+                text="Kategori",
+                font_size=sp(12.5),
+                bold=True,
+                color=get_color_from_hex("#334155"),
+                size_hint_y=None,
+                halign="left",
+            )
+        )
+        self.inp_category = TextInput(
+            text="Akademik / Kerja",
+            hint_text="Akademik / Organisasi / Pribadi",
+            multiline=False,
+            size_hint_y=None,
+            height=dp(44),
+            padding=[dp(12), dp(11), dp(12), dp(11)],
+            font_size=sp(13.5),
+            background_color=get_color_from_hex("#F8FAFC"),
+            foreground_color=get_color_from_hex("#1E293B"),
+        )
+        form_card.add_widget(self.inp_category)
+
+        # Tombol Preset Waktu Cepat
+        form_card.add_widget(
+            AutoLabel(
+                text="Pilih Cepat Waktu Tenggat",
+                font_size=sp(12.5),
+                bold=True,
+                color=get_color_from_hex("#334155"),
+                size_hint_y=None,
+                halign="left",
+            )
+        )
+        preset_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(36), spacing=dp(6))
+        presets = [
+            ("+2 Menit (Tes)", timedelta(minutes=2)),
+            ("+1 Jam", timedelta(hours=1)),
+            ("Besok 08:00", "tomorrow"),
+        ]
+        for p_label, p_delta in presets:
+            b = StyledButton(
+                text=p_label,
+                font_size=sp(11.5),
+                bg_hex="#EEF2FF",
+                text_hex="#4F46E5",
+                radius=8,
+            )
+            b.bind(on_release=lambda x, d=p_delta: self.apply_time_preset(d))
+            preset_row.add_widget(b)
+        form_card.add_widget(preset_row)
+
+        # Input Tanggal & Jam
+        default_dt = datetime.now() + timedelta(hours=2)
+        dt_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(44), spacing=dp(8))
+        self.inp_date = TextInput(
+            text=default_dt.strftime("%Y-%m-%d"),
+            hint_text="YYYY-MM-DD",
+            multiline=False,
+            padding=[dp(12), dp(11), dp(12), dp(11)],
+            font_size=sp(13.5),
+            background_color=get_color_from_hex("#F8FAFC"),
+            foreground_color=get_color_from_hex("#1E293B"),
+        )
+        self.inp_time = TextInput(
+            text=default_dt.strftime("%H:%M"),
+            hint_text="HH:MM",
+            multiline=False,
+            size_hint_x=0.55,
+            padding=[dp(12), dp(11), dp(12), dp(11)],
+            font_size=sp(13.5),
+            background_color=get_color_from_hex("#F8FAFC"),
+            foreground_color=get_color_from_hex("#1E293B"),
+        )
+        dt_row.add_widget(self.inp_date)
+        dt_row.add_widget(self.inp_time)
+        form_card.add_widget(dt_row)
+
+        # Pilihan Tingkat Urgensi
+        form_card.add_widget(
+            AutoLabel(
+                text="Bobot Kepentingan (Membantu Prioritas Otomatis)",
+                font_size=sp(12.5),
+                bold=True,
+                color=get_color_from_hex("#334155"),
+                size_hint_y=None,
+                halign="left",
+            )
+        )
+        urg_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(40), spacing=dp(8))
+        self.urg_buttons = {}
+        for u_name in ["Normal", "Penting"]:
+            ub = StyledButton(
+                text=u_name,
+                font_size=sp(13),
+                bg_hex="#4F46E5" if self.selected_urgency == u_name else "#F1F5F9",
+                text_hex="#FFFFFF" if self.selected_urgency == u_name else "#475569",
+                radius=9,
+            )
+            ub.bind(on_release=lambda x, name=u_name: self.set_urgency(name))
+            self.urg_buttons[u_name] = ub
+            urg_row.add_widget(ub)
+        form_card.add_widget(urg_row)
+
+        # Tombol Simpan
+        btn_save = StyledButton(
+            text="Simpan & Aktifkan Pengingat",
+            font_size=sp(14),
+            bg_hex="#4F46E5",
+            text_hex="#FFFFFF",
+            radius=10,
+            size_hint_y=None,
+            height=dp(46),
+        )
+        btn_save.bind(on_release=self.save_new_task)
+        form_card.add_widget(btn_save)
+
+        self.content_box.add_widget(form_card)
+
+    def apply_time_preset(self, delta_or_mode):
+        now = datetime.now()
+        if delta_or_mode == "tomorrow":
+            target = (now + timedelta(days=1)).replace(hour=8, minute=0)
+        else:
+            target = now + delta_or_mode
+        self.inp_date.text = target.strftime("%Y-%m-%d")
+        self.inp_time.text = target.strftime("%H:%M")
+
+    def set_urgency(self, name):
+        self.selected_urgency = name
+        for k, btn in self.urg_buttons.items():
+            active = k == name
+            btn._normal_rgba = get_color_from_hex("#4F46E5" if active else "#F1F5F9")
+            btn._down_rgba = [max(0.0, c - 0.12) for c in btn._normal_rgba[:3]] + [1.0]
+            btn._c.rgba = btn._normal_rgba
+            btn.color = get_color_from_hex("#FFFFFF" if active else "#475569")
+
+    def save_new_task(self, instance):
+        title = self.inp_title.text.strip()
+        category = self.inp_category.text.strip() or "Umum"
+        date_str = self.inp_date.text.strip()
+        time_str = self.inp_time.text.strip()
+
+        if not title:
+            self.show_info_popup("Data Belum Lengkap", "Silakan isi nama kegiatan terlebih dahulu.")
+            return
+
+        deadline_str = f"{date_str} {time_str}"
+        try:
+            datetime.strptime(deadline_str, "%Y-%m-%d %H:%M")
+        except ValueError:
+            self.show_info_popup(
+                "Format Waktu Salah",
+                "Gunakan format tanggal YYYY-MM-DD (contoh: 2026-12-05) dan jam HH:MM (contoh: 14:30).",
+            )
+            return
+
+        new_id = max([t.get("id", 0) for t in self.tasks], default=0) + 1
+        self.tasks.append(
+            {
+                "id": new_id,
+                "title": title,
+                "category": category,
+                "deadline": deadline_str,
+                "urgency": self.selected_urgency,
+                "status": "Aktif",
+                "notified_pre": False,
+                "notified_due": False,
+            }
+        )
+        self.save_tasks()
+        self.switch_tab("dashboard")
+
+    # ---------------- 3. TAMPILAN JADWAL MINGGUAN ----------------
+
+    def build_weekly_view(self):
+        self.content_box.add_widget(
+            AutoLabel(
+                text="Jadwal & Riwayat Kegiatan",
+                font_size=sp(17),
+                bold=True,
+                color=get_color_from_hex("#1E293B"),
+                size_hint_y=None,
+                halign="left",
+            )
+        )
+
+        # Filter Status
+        filter_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(38), spacing=dp(6))
+        for f_name in ["Semua", "Aktif", "Selesai"]:
+            fb = StyledButton(
+                text=f_name,
+                font_size=sp(12.5),
+                bg_hex="#4F46E5" if self.schedule_filter == f_name else "#E2E8F0",
+                text_hex="#FFFFFF" if self.schedule_filter == f_name else "#334155",
+                radius=9,
+            )
+            fb.bind(on_release=lambda x, fn=f_name: self.set_schedule_filter(fn))
+            filter_row.add_widget(fb)
+        self.content_box.add_widget(filter_row)
+
+        items = self.get_sorted_tasks(only_active=False)
+        if self.schedule_filter != "Semua":
+            items = [t for t in items if t.get("status") == self.schedule_filter]
+
+        if not items:
+            self.content_box.add_widget(
+                AutoLabel(
+                    text="Belum ada kegiatan pada kategori filter ini.",
+                    font_size=sp(13),
+                    color=get_color_from_hex("#64748B"),
+                    size_hint_y=None,
+                    halign="center",
+                )
+            )
+        else:
+            for task in items:
+                self.content_box.add_widget(self.create_task_card(task))
+
+    def set_schedule_filter(self, filter_name):
+        self.schedule_filter = filter_name
+        self.render_current_tab()
+
+    # ---------------- 4. TAMPILAN PANDUAN PENGGUNAAN ----------------
+
+    def build_guide_view(self):
+        intro_card = CardBox(
+            bg_hex="#EEF2FF",
+            border_hex="#C7D2FE",
+            radius=14,
+            orientation="vertical",
+            size_hint_y=None,
+            padding=dp(16),
+            spacing=dp(6),
+        )
+        intro_card.bind(minimum_height=intro_card.setter("height"))
+        intro_card.add_widget(
+            AutoLabel(
+                text="Panduan Penggunaan FlexiPlan",
+                font_size=sp(17),
+                bold=True,
+                color=get_color_from_hex("#312E81"),
+                size_hint_y=None,
+                halign="left",
+            )
+        )
+        intro_card.add_widget(
+            AutoLabel(
+                text="FlexiPlan membantu mengatur jadwal harian yang dinamis secara otomatis tanpa perlu menyusun urutan prioritas secara manual.",
+                font_size=sp(13),
+                color=get_color_from_hex("#3730A3"),
+                size_hint_y=None,
+                halign="left",
+            )
+        )
+        self.content_box.add_widget(intro_card)
+
+        steps = [
+            (
+                "Langkah 1: Catat Kegiatan & Tenggat",
+                "Buka tab '+ Tambah', ketik nama kegiatan, lalu gunakan tombol cepat (+1 Jam / Besok) atau isi tanggal & jam secara manual.",
+            ),
+            (
+                "Langkah 2: Prioritas Otomatis Bekerja",
+                "Aplikasi otomatis memberi lencana warna: Merah (Mendesak <= 24 jam), Kuning (Penting <= 3 hari), dan Hijau (Normal).",
+            ),
+            (
+                "Langkah 3: Gunakan Reschedule Saat Ada Perubahan",
+                "Jika jadwal mendadak bergeser, ketuk tombol 'Reschedule' pada kartu kegiatan untuk memundurkan waktu +2 Jam atau +1 Hari dengan satu ketukan.",
+            ),
+            (
+                "Langkah 4: Pastikan Notifikasi HP Aktif",
+                "Pengingat muncul 15 menit sebelum tenggat dan tepat saat tenggat tiba. Agar tidak terblokir HP, buka Info Aplikasi FlexiPlan -> aktifkan Notifikasi -> ubah Baterai ke 'Tidak dibatasi'.",
+            ),
+        ]
+
+        for step_title, step_desc in steps:
+            sc = CardBox(
+                bg_hex="#FFFFFF",
+                border_hex="#E2E8F0",
+                radius=14,
+                orientation="vertical",
+                size_hint_y=None,
+                padding=dp(14),
+                spacing=dp(5),
+            )
+            sc.bind(minimum_height=sc.setter("height"))
+            sc.add_widget(
+                AutoLabel(
+                    text=step_title,
+                    font_size=sp(14),
+                    bold=True,
+                    color=get_color_from_hex("#1E293B"),
+                    size_hint_y=None,
+                    halign="left",
+                )
+            )
+            sc.add_widget(
+                AutoLabel(
+                    text=step_desc,
+                    font_size=sp(12.5),
+                    color=get_color_from_hex("#475569"),
+                    size_hint_y=None,
+                    halign="left",
+                )
+            )
+            self.content_box.add_widget(sc)
+
+        btn_test = StyledButton(
+            text="Uji Coba Notifikasi Sekarang",
+            font_size=sp(14),
+            bg_hex="#10B981",
+            text_hex="#FFFFFF",
+            radius=10,
+            size_hint_y=None,
+            height=dp(46),
+        )
+        btn_test.bind(on_release=self.trigger_test_notification)
+        self.content_box.add_widget(btn_test)
+
+    # ---------------- AKSI KEGIATAN & PENGINGAT ----------------
+
+    def mark_task_done(self, task_id):
+        for t in self.tasks:
+            if t.get("id") == task_id:
+                t["status"] = "Selesai"
+                break
+        self.save_tasks()
+        self.render_current_tab()
+
+    def delete_task(self, task_id):
+        self.tasks = [t for t in self.tasks if t.get("id") != task_id]
+        self.save_tasks()
+        self.render_current_tab()
+
+    def open_reschedule_popup(self, task):
+        box = BoxLayout(orientation="vertical", padding=dp(14), spacing=dp(10))
+        box.add_widget(
+            Label(
+                text=f"Geser jadwal untuk:\n{task.get('title')}",
+                font_size=sp(13.5),
+                halign="center",
+                valign="middle",
+            )
+        )
+
+        popup = Popup(
+            title="Reschedule Kegiatan",
+            content=box,
+            size_hint=(0.88, None),
+            height=dp(240),
+        )
+
+        options = [
+            ("Mundur +2 Jam", timedelta(hours=2)),
+            ("Mundur +1 Hari (Besok)", timedelta(days=1)),
+            ("Mundur +3 Hari", timedelta(days=3)),
+        ]
+        for opt_label, delta in options:
+            btn = StyledButton(
+                text=opt_label,
+                font_size=sp(13),
+                bg_hex="#4F46E5",
+                text_hex="#FFFFFF",
+                radius=8,
+                size_hint_y=None,
+                height=dp(40),
+            )
+            btn.bind(
+                on_release=lambda x, t=task, d=delta, p=popup: self.apply_reschedule(t, d, p)
+            )
+            box.add_widget(btn)
+
+        popup.open()
+
+    def apply_reschedule(self, task, delta, popup):
+        try:
+            old_dt = datetime.strptime(task["deadline"], "%Y-%m-%d %H:%M")
+            base_dt = max(old_dt, datetime.now())
+        except Exception:
+            base_dt = datetime.now()
+
+        new_dt = base_dt + delta
+        task["deadline"] = new_dt.strftime("%Y-%m-%d %H:%M")
+        task["notified_pre"] = False
+        task["notified_due"] = False
+        self.save_tasks()
+        popup.dismiss()
+        self.render_current_tab()
+
+    def trigger_test_notification(self, instance):
+        ok = send_native_notification(
+            "FlexiPlan Aktif!",
+            "Notifikasi pengingat jadwal berhasil berjalan di perangkatmu.",
+            notif_id=999,
+        )
+        if ok:
+            self.show_info_popup(
+                "Notifikasi Terkirim",
+                "Periksa bilah status di bagian atas layar HP. Jika belum muncul, pastikan izin Notifikasi FlexiPlan di Pengaturan HP sudah aktif.",
+            )
+
+    def check_reminders(self, dt):
+        now = datetime.now()
+        changed = False
+
+        for task in self.tasks:
+            if task.get("status") != "Aktif":
+                continue
+            try:
+                due_dt = datetime.strptime(task["deadline"], "%Y-%m-%d %H:%M")
+            except Exception:
+                continue
+
+            diff_seconds = (due_dt - now).total_seconds()
+
+            # Pengingat 15 menit sebelum deadline
+            if 0 < diff_seconds <= 900 and not task.get("notified_pre"):
+                send_native_notification(
+                    "15 Menit Menuju Tenggat",
+                    f"{task['title']} ({task['deadline']})",
+                    notif_id=task["id"] * 10 + 1,
+                )
+                task["notified_pre"] = True
+                changed = True
+
+            # Pengingat tepat saat tenggat tiba (toleransi 5 menit)
+            elif -300 <= diff_seconds <= 0 and not task.get("notified_due"):
+                send_native_notification(
+                    "Waktunya Mengerjakan!",
+                    f"Tenggat tiba: {task['title']}",
+                    notif_id=task["id"] * 10 + 2,
+                )
+                task["notified_due"] = True
+                changed = True
+
+        if changed:
+            self.save_tasks()
+
+    def show_info_popup(self, title, message):
+        box = BoxLayout(orientation="vertical", padding=dp(14), spacing=dp(10))
+        lbl = Label(text=message, font_size=sp(13), halign="center", valign="middle")
+        lbl.bind(size=lambda inst, val: setattr(inst, "text_size", (val[0] - dp(10), None)))
+        box.add_widget(lbl)
+
+        popup = Popup(title=title, content=box, size_hint=(0.86, None), height=dp(210))
+        btn_ok = StyledButton(
+            text="Mengerti",
+            font_size=sp(13),
+            bg_hex="#4F46E5",
+            text_hex="#FFFFFF",
+            radius=8,
+            size_hint_y=None,
+            height=dp(40),
+        )
+        btn_ok.bind(on_release=popup.dismiss)
+        box.add_widget(btn_ok)
+        popup.open()
 
 
 if __name__ == "__main__":
-    FlexiPlanMobileApp().run()
+    FlexiPlanApp().run()
