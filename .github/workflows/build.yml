@@ -29,6 +29,7 @@ jobs:
             openjdk-17-jdk \
             autoconf \
             libtool \
+            libltdl-dev \
             pkg-config \
             zlib1g-dev \
             libncurses-dev \
@@ -37,6 +38,7 @@ jobs:
             libffi-dev \
             libssl-dev \
             automake \
+            patch \
             ccache
 
       - name: Instal Buildozer dan Cython
@@ -45,8 +47,7 @@ jobs:
           pip install buildozer cython==0.29.36
 
       - name: Kompilasi APK dengan Buildozer
-        run: |
-          yes | buildozer -v android debug
+        run: buildozer -v android debug
 
       - name: Unggah hasil APK
         uses: actions/upload-artifact@v4
