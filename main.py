@@ -14,7 +14,6 @@ from kivy.uix.label import Label
 from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
-from kivy.uix.widget import Widget
 from kivy.utils import get_color_from_hex, platform
 
 # Warna latar belakang jendela utama
@@ -59,7 +58,7 @@ def send_native_notification(title, message, notif_id=101):
             if BuildVersion.SDK_INT >= 26:
                 importance = NotificationManager.IMPORTANCE_HIGH
                 channel = NotificationChannel(channel_id, channel_name, importance)
-                channel.setDescription("Notifikasi pengingat kegiatan dan deadline FlexiPlan")
+                channel.setDescription("Notifikasi jadwal mengerjakan dan deadline FlexiPlan")
                 channel.enableVibration(True)
                 nm.createNotificationChannel(channel)
                 builder = NotificationBuilder(context, channel_id)
@@ -187,27 +186,27 @@ class FlexiPlanApp(App):
             padding=[dp(18), dp(12), dp(18), dp(10)],
             spacing=dp(2),
         )
-        header.add_widget(
-            Label(
-                text="FlexiPlan",
-                font_size=sp(21),
-                bold=True,
-                color=get_color_from_hex("#FFFFFF"),
-                halign="left",
-                valign="middle",
-                text_size=(Window.width - dp(36), None),
-            )
+        title_lbl = Label(
+            text="FlexiPlan",
+            font_size=sp(21),
+            bold=True,
+            color=get_color_from_hex("#FFFFFF"),
+            halign="left",
+            valign="middle",
         )
-        header.add_widget(
-            Label(
-                text="Perencana Kegiatan Cerdas & Pengingat Fleksibel",
-                font_size=sp(12),
-                color=get_color_from_hex("#E0E7FF"),
-                halign="left",
-                valign="middle",
-                text_size=(Window.width - dp(36), None),
-            )
+        title_lbl.bind(size=lambda inst, val: setattr(inst, "text_size", val))
+
+        subtitle_lbl = Label(
+            text="Atur Waktu Mengerjakan & Pengingat Tenggat",
+            font_size=sp(12),
+            color=get_color_from_hex("#E0E7FF"),
+            halign="left",
+            valign="middle",
         )
+        subtitle_lbl.bind(size=lambda inst, val: setattr(inst, "text_size", val))
+
+        header.add_widget(title_lbl)
+        header.add_widget(subtitle_lbl)
         self.root_layout.add_widget(header)
 
         # 2. Area Konten Utama (Scrollable)
@@ -265,22 +264,31 @@ class FlexiPlanApp(App):
         if os.path.exists(self.data_file):
             try:
                 with open(self.data_file, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                    data = json.load(f)
+                    for item in data:
+                        item.setdefault("work_time", "")
+                        item.setdefault("notified_work", False)
+                        item.setdefault("notified_pre", False)
+                        item.setdefault("notified_due", False)
+                    return data
             except Exception:
                 pass
 
-        # Contoh kegiatan awal agar tampilan langsung informatif saat pertama dibuka
         now = datetime.now()
-        sample_1 = (now + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
-        sample_2 = (now + timedelta(days=2)).strftime("%Y-%m-%d 09:00")
+        work_1 = (now + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M")
+        due_1 = (now + timedelta(hours=4)).strftime("%Y-%m-%d %H:%M")
+        work_2 = (now + timedelta(days=1)).strftime("%Y-%m-%d 08:30")
+        due_2 = (now + timedelta(days=2)).strftime("%Y-%m-%d 17:00")
         default_tasks = [
             {
                 "id": 1,
                 "title": "Menyelesaikan Laporan & Evaluasi Harian",
                 "category": "Akademik / Kerja",
-                "deadline": sample_1,
+                "work_time": work_1,
+                "deadline": due_1,
                 "urgency": "Penting",
                 "status": "Aktif",
+                "notified_work": False,
                 "notified_pre": False,
                 "notified_due": False,
             },
@@ -288,9 +296,11 @@ class FlexiPlanApp(App):
                 "id": 2,
                 "title": "Menyusun Target Rencana Mingguan",
                 "category": "Pribadi",
-                "deadline": sample_2,
+                "work_time": work_2,
+                "deadline": due_2,
                 "urgency": "Normal",
                 "status": "Aktif",
+                "notified_work": False,
                 "notified_pre": False,
                 "notified_due": False,
             },
@@ -309,7 +319,7 @@ class FlexiPlanApp(App):
             print("Gagal menyimpan data JSON:", e)
 
     def calculate_priority(self, task):
-        """Menghitung skor & label prioritas otomatis berdasarkan sisa waktu dan urgensi."""
+        """Menghitung skor & label prioritas otomatis berdasarkan sisa waktu deadline dan urgensi."""
         try:
             dt = datetime.strptime(task["deadline"], "%Y-%m-%d %H:%M")
             hours_left = (dt - datetime.now()).total_seconds() / 3600.0
@@ -334,7 +344,7 @@ class FlexiPlanApp(App):
             key=lambda t: (
                 0 if t.get("status") == "Aktif" else 1,
                 self.calculate_priority(t)[0],
-                t.get("deadline", "9999-12-31 23:59"),
+                t.get("work_time") or t.get("deadline", "9999-12-31 23:59"),
             ),
         )
 
@@ -432,7 +442,7 @@ class FlexiPlanApp(App):
         # Judul Bagian Prioritas
         self.content_box.add_widget(
             AutoLabel(
-                text="Daftar Prioritas Teratas",
+                text="Daftar Prioritas & Jadwal Kerjakan",
                 font_size=sp(16),
                 bold=True,
                 color=get_color_from_hex("#1E293B"),
@@ -465,7 +475,7 @@ class FlexiPlanApp(App):
             )
             empty_card.add_widget(
                 AutoLabel(
-                    text="Ketuk '+ Kegiatan Baru' untuk menambahkan jadwal berikutnya.",
+                    text="Ketuk '+ Kegiatan Baru' untuk mengatur jadwal berikutnya.",
                     font_size=sp(12.5),
                     color=get_color_from_hex("#64748B"),
                     size_hint_y=None,
@@ -488,7 +498,7 @@ class FlexiPlanApp(App):
             orientation="vertical",
             size_hint_y=None,
             padding=dp(14),
-            spacing=dp(8),
+            spacing=dp(7),
         )
         card.bind(minimum_height=card.setter("height"))
 
@@ -536,10 +546,23 @@ class FlexiPlanApp(App):
             )
         )
 
-        # Informasi Deadline & Status
+        # Informasi Jadwal Mengerjakan & Deadline
+        work_str = task.get("work_time", "").strip()
+        if work_str:
+            card.add_widget(
+                AutoLabel(
+                    text=f"Jadwal Kerjakan: {work_str}",
+                    font_size=sp(12.2),
+                    bold=True,
+                    color=get_color_from_hex("#64748B" if is_done else "#4F46E5"),
+                    size_hint_y=None,
+                    halign="left",
+                )
+            )
+
         card.add_widget(
             AutoLabel(
-                text=f"Tenggat: {task.get('deadline', '-')}   |   Status: {task.get('status', 'Aktif')}",
+                text=f"Batas Tenggat: {task.get('deadline', '-')}   |   {task.get('status', 'Aktif')}",
                 font_size=sp(12),
                 color=get_color_from_hex("#475569"),
                 size_hint_y=None,
@@ -658,37 +681,90 @@ class FlexiPlanApp(App):
         )
         form_card.add_widget(self.inp_category)
 
-        # Tombol Preset Waktu Cepat
+        # --- BAGIAN A: JADWAL MENGERJAKAN (KAPAN MULAI DIKERJAKAN) ---
         form_card.add_widget(
             AutoLabel(
-                text="Pilih Cepat Waktu Tenggat",
+                text="1. Kapan Rencana Dikerjakan? (Notif Mulai Kerja)",
                 font_size=sp(12.5),
                 bold=True,
-                color=get_color_from_hex("#334155"),
+                color=get_color_from_hex("#4F46E5"),
+                size_hint_y=None,
+                halign="left",
+            )
+        )
+        work_preset_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(36), spacing=dp(6))
+        work_presets = [
+            ("+2 Menit", timedelta(minutes=2)),
+            ("+1 Jam", timedelta(hours=1)),
+            ("Malam 19:00", "tonight"),
+        ]
+        for w_label, w_delta in work_presets:
+            wb = StyledButton(
+                text=w_label,
+                font_size=sp(11.5),
+                bg_hex="#EEF2FF",
+                text_hex="#4F46E5",
+                radius=8,
+            )
+            wb.bind(on_release=lambda x, d=w_delta: self.apply_work_preset(d))
+            work_preset_row.add_widget(wb)
+        form_card.add_widget(work_preset_row)
+
+        default_work_dt = datetime.now() + timedelta(hours=1)
+        work_dt_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(44), spacing=dp(8))
+        self.inp_work_date = TextInput(
+            text=default_work_dt.strftime("%Y-%m-%d"),
+            hint_text="YYYY-MM-DD",
+            multiline=False,
+            padding=[dp(12), dp(11), dp(12), dp(11)],
+            font_size=sp(13.5),
+            background_color=get_color_from_hex("#F8FAFC"),
+            foreground_color=get_color_from_hex("#1E293B"),
+        )
+        self.inp_work_time = TextInput(
+            text=default_work_dt.strftime("%H:%M"),
+            hint_text="HH:MM",
+            multiline=False,
+            size_hint_x=0.55,
+            padding=[dp(12), dp(11), dp(12), dp(11)],
+            font_size=sp(13.5),
+            background_color=get_color_from_hex("#F8FAFC"),
+            foreground_color=get_color_from_hex("#1E293B"),
+        )
+        work_dt_row.add_widget(self.inp_work_date)
+        work_dt_row.add_widget(self.inp_work_time)
+        form_card.add_widget(work_dt_row)
+
+        # --- BAGIAN B: BATAS TENGGAT / DEADLINE ---
+        form_card.add_widget(
+            AutoLabel(
+                text="2. Batas Tenggat / Deadline (Notif H-15 Mnt & Tenggat)",
+                font_size=sp(12.5),
+                bold=True,
+                color=get_color_from_hex("#DC2626"),
                 size_hint_y=None,
                 halign="left",
             )
         )
         preset_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(36), spacing=dp(6))
         presets = [
-            ("+2 Menit (Tes)", timedelta(minutes=2)),
-            ("+1 Jam", timedelta(hours=1)),
+            ("+3 Jam", timedelta(hours=3)),
             ("Besok 08:00", "tomorrow"),
+            ("+3 Hari", timedelta(days=3)),
         ]
         for p_label, p_delta in presets:
             b = StyledButton(
                 text=p_label,
                 font_size=sp(11.5),
-                bg_hex="#EEF2FF",
-                text_hex="#4F46E5",
+                bg_hex="#FEF2F2",
+                text_hex="#DC2626",
                 radius=8,
             )
             b.bind(on_release=lambda x, d=p_delta: self.apply_time_preset(d))
             preset_row.add_widget(b)
         form_card.add_widget(preset_row)
 
-        # Input Tanggal & Jam
-        default_dt = datetime.now() + timedelta(hours=2)
+        default_dt = datetime.now() + timedelta(hours=3)
         dt_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(44), spacing=dp(8))
         self.inp_date = TextInput(
             text=default_dt.strftime("%Y-%m-%d"),
@@ -754,6 +830,17 @@ class FlexiPlanApp(App):
 
         self.content_box.add_widget(form_card)
 
+    def apply_work_preset(self, delta_or_mode):
+        now = datetime.now()
+        if delta_or_mode == "tonight":
+            target = now.replace(hour=19, minute=0)
+            if target <= now:
+                target += timedelta(days=1)
+        else:
+            target = now + delta_or_mode
+        self.inp_work_date.text = target.strftime("%Y-%m-%d")
+        self.inp_work_time.text = target.strftime("%H:%M")
+
     def apply_time_preset(self, delta_or_mode):
         now = datetime.now()
         if delta_or_mode == "tomorrow":
@@ -775,6 +862,8 @@ class FlexiPlanApp(App):
     def save_new_task(self, instance):
         title = self.inp_title.text.strip()
         category = self.inp_category.text.strip() or "Umum"
+        work_date_str = self.inp_work_date.text.strip()
+        work_time_str = self.inp_work_time.text.strip()
         date_str = self.inp_date.text.strip()
         time_str = self.inp_time.text.strip()
 
@@ -782,13 +871,33 @@ class FlexiPlanApp(App):
             self.show_info_popup("Data Belum Lengkap", "Silakan isi nama kegiatan terlebih dahulu.")
             return
 
+        work_full_str = ""
+        work_dt = None
+        if work_date_str or work_time_str:
+            work_full_str = f"{work_date_str} {work_time_str}".strip()
+            try:
+                work_dt = datetime.strptime(work_full_str, "%Y-%m-%d %H:%M")
+            except ValueError:
+                self.show_info_popup(
+                    "Format Jadwal Salah",
+                    "Format Jadwal Mengerjakan harus YYYY-MM-DD (contoh: 2026-12-06) dan jam HH:MM (contoh: 19:00).",
+                )
+                return
+
         deadline_str = f"{date_str} {time_str}"
         try:
-            datetime.strptime(deadline_str, "%Y-%m-%d %H:%M")
+            due_dt = datetime.strptime(deadline_str, "%Y-%m-%d %H:%M")
         except ValueError:
             self.show_info_popup(
-                "Format Waktu Salah",
-                "Gunakan format tanggal YYYY-MM-DD (contoh: 2026-12-05) dan jam HH:MM (contoh: 14:30).",
+                "Format Tenggat Salah",
+                "Format Tenggat harus YYYY-MM-DD (contoh: 2026-12-06) dan jam HH:MM (contoh: 22:00).",
+            )
+            return
+
+        if work_dt and work_dt > due_dt:
+            self.show_info_popup(
+                "Waktu Tidak Sesuai",
+                "Jadwal mulai mengerjakan tidak boleh lebih lambat dari batas tenggat (deadline).",
             )
             return
 
@@ -798,9 +907,11 @@ class FlexiPlanApp(App):
                 "id": new_id,
                 "title": title,
                 "category": category,
+                "work_time": work_full_str,
                 "deadline": deadline_str,
                 "urgency": self.selected_urgency,
                 "status": "Aktif",
+                "notified_work": False,
                 "notified_pre": False,
                 "notified_due": False,
             }
@@ -883,7 +994,7 @@ class FlexiPlanApp(App):
         )
         intro_card.add_widget(
             AutoLabel(
-                text="FlexiPlan membantu mengatur jadwal harian yang dinamis secara otomatis tanpa perlu menyusun urutan prioritas secara manual.",
+                text="FlexiPlan memisahkan waktu kapan kamu mulai mengerjakan tugas dan kapan batas tenggatnya agar pekerjaan selesai sebelum mepet deadline.",
                 font_size=sp(13),
                 color=get_color_from_hex("#3730A3"),
                 size_hint_y=None,
@@ -894,20 +1005,20 @@ class FlexiPlanApp(App):
 
         steps = [
             (
-                "Langkah 1: Catat Kegiatan & Tenggat",
-                "Buka tab '+ Tambah', ketik nama kegiatan, lalu gunakan tombol cepat (+1 Jam / Besok) atau isi tanggal & jam secara manual.",
+                "Langkah 1: Atur Jadwal Mengerjakan & Tenggat",
+                "Buka tab '+ Tambah', isi nama kegiatan, tentukan jam mulai mengerjakan (1), lalu tentukan batas tenggatnya (2). Gunakan tombol pintasan waktu agar lebih cepat.",
             ),
             (
-                "Langkah 2: Prioritas Otomatis Bekerja",
-                "Aplikasi otomatis memberi lencana warna: Merah (Mendesak <= 24 jam), Kuning (Penting <= 3 hari), dan Hijau (Normal).",
+                "Langkah 2: Terima 3 Kali Pengingat Otomatis",
+                "Notifikasi berbunyi tepat saat Jadwal Mengerjakan tiba, lalu 15 menit sebelum Tenggat, dan tepat saat Tenggat tiba jika tugas belum selesai.",
             ),
             (
-                "Langkah 3: Gunakan Reschedule Saat Ada Perubahan",
-                "Jika jadwal mendadak bergeser, ketuk tombol 'Reschedule' pada kartu kegiatan untuk memundurkan waktu +2 Jam atau +1 Hari dengan satu ketukan.",
+                "Langkah 3: Gunakan Reschedule Fleksibel",
+                "Jika rencana mengerjakan bergeser, ketuk 'Reschedule' untuk menggeser jam mengerjakan (+1 Jam / +2 Jam / Besok) tanpa merusak batas tenggat.",
             ),
             (
-                "Langkah 4: Pastikan Notifikasi HP Aktif",
-                "Pengingat muncul 15 menit sebelum tenggat dan tepat saat tenggat tiba. Agar tidak terblokir HP, buka Info Aplikasi FlexiPlan -> aktifkan Notifikasi -> ubah Baterai ke 'Tidak dibatasi'.",
+                "Langkah 4: Pastikan Izin Baterai & Notifikasi HP Aktif",
+                "Buka Info Aplikasi FlexiPlan di HP -> aktifkan Notifikasi -> ubah Baterai ke 'Tidak dibatasi' agar pengingat tidak terhenti di latar belakang.",
             ),
         ]
 
@@ -972,55 +1083,77 @@ class FlexiPlanApp(App):
 
     def open_reschedule_popup(self, task):
         box = BoxLayout(orientation="vertical", padding=dp(14), spacing=dp(10))
-        box.add_widget(
-            Label(
-                text=f"Geser jadwal untuk:\n{task.get('title')}",
-                font_size=sp(13.5),
-                halign="center",
-                valign="middle",
-            )
+        title_lbl = AutoLabel(
+            text=f"Geser jadwal untuk:\n{task.get('title')}",
+            font_size=sp(13),
+            color=get_color_from_hex("#FFFFFF"),
+            halign="center",
+            size_hint_y=None,
         )
+        box.add_widget(title_lbl)
 
         popup = Popup(
-            title="Reschedule Kegiatan",
+            title="Reschedule Fleksibel",
             content=box,
             size_hint=(0.88, None),
-            height=dp(240),
+            height=dp(345),
         )
 
         options = [
-            ("Mundur +2 Jam", timedelta(hours=2)),
-            ("Mundur +1 Hari (Besok)", timedelta(days=1)),
-            ("Mundur +3 Hari", timedelta(days=3)),
+            ("Kerjakan Mundur +1 Jam", "work", timedelta(hours=1)),
+            ("Kerjakan Mundur +2 Jam", "work", timedelta(hours=2)),
+            ("Kerjakan Besok Jam Sama", "work", timedelta(days=1)),
+            ("Mundurkan Tenggat +1 Hari", "deadline", timedelta(days=1)),
         ]
-        for opt_label, delta in options:
+        for opt_label, target_field, delta in options:
             btn = StyledButton(
                 text=opt_label,
-                font_size=sp(13),
-                bg_hex="#4F46E5",
+                font_size=sp(12.5),
+                bg_hex="#4F46E5" if target_field == "work" else "#D97706",
                 text_hex="#FFFFFF",
                 radius=8,
                 size_hint_y=None,
                 height=dp(40),
             )
             btn.bind(
-                on_release=lambda x, t=task, d=delta, p=popup: self.apply_reschedule(t, d, p)
+                on_release=lambda x, t=task, f=target_field, d=delta, p=popup: self.apply_reschedule(
+                    t, f, d, p
+                )
             )
             box.add_widget(btn)
 
         popup.open()
 
-    def apply_reschedule(self, task, delta, popup):
+    def apply_reschedule(self, task, target_field, delta, popup):
+        now = datetime.now()
         try:
-            old_dt = datetime.strptime(task["deadline"], "%Y-%m-%d %H:%M")
-            base_dt = max(old_dt, datetime.now())
+            due_dt = datetime.strptime(task["deadline"], "%Y-%m-%d %H:%M")
         except Exception:
-            base_dt = datetime.now()
+            due_dt = now + timedelta(hours=3)
 
-        new_dt = base_dt + delta
-        task["deadline"] = new_dt.strftime("%Y-%m-%d %H:%M")
-        task["notified_pre"] = False
-        task["notified_due"] = False
+        if target_field == "work":
+            try:
+                old_work = datetime.strptime(task.get("work_time", ""), "%Y-%m-%d %H:%M")
+                base_work = max(old_work, now)
+            except Exception:
+                base_work = now
+
+            new_work = base_work + delta
+            if new_work >= due_dt:
+                due_dt = new_work + timedelta(hours=2)
+                task["deadline"] = due_dt.strftime("%Y-%m-%d %H:%M")
+                task["notified_pre"] = False
+                task["notified_due"] = False
+
+            task["work_time"] = new_work.strftime("%Y-%m-%d %H:%M")
+            task["notified_work"] = False
+        else:
+            base_due = max(due_dt, now)
+            new_due = base_due + delta
+            task["deadline"] = new_due.strftime("%Y-%m-%d %H:%M")
+            task["notified_pre"] = False
+            task["notified_due"] = False
+
         self.save_tasks()
         popup.dismiss()
         self.render_current_tab()
@@ -1028,7 +1161,7 @@ class FlexiPlanApp(App):
     def trigger_test_notification(self, instance):
         ok = send_native_notification(
             "FlexiPlan Aktif!",
-            "Notifikasi pengingat jadwal berhasil berjalan di perangkatmu.",
+            "Notifikasi jadwal mengerjakan & tenggat berhasil berjalan di perangkatmu.",
             notif_id=999,
         )
         if ok:
@@ -1044,6 +1177,26 @@ class FlexiPlanApp(App):
         for task in self.tasks:
             if task.get("status") != "Aktif":
                 continue
+
+            # 1. Cek Pengingat Jadwal Mengerjakan
+            work_str = task.get("work_time", "").strip()
+            if work_str and not task.get("notified_work"):
+                try:
+                    work_dt = datetime.strptime(work_str, "%Y-%m-%d %H:%M")
+                    work_diff = (work_dt - now).total_seconds()
+                    if -300 <= work_diff <= 30:
+                        send_native_notification(
+                            "Waktunya Mulai Mengerjakan!",
+                            f"Jadwal: {task['title']} (Tenggat: {task['deadline']})",
+                            notif_id=task["id"] * 10 + 0,
+                        )
+                        task["notified_work"] = True
+                        changed = True
+                        continue
+                except Exception:
+                    pass
+
+            # 2. Cek Pengingat Tenggat / Deadline
             try:
                 due_dt = datetime.strptime(task["deadline"], "%Y-%m-%d %H:%M")
             except Exception:
@@ -1064,8 +1217,8 @@ class FlexiPlanApp(App):
             # Pengingat tepat saat tenggat tiba (toleransi 5 menit)
             elif -300 <= diff_seconds <= 0 and not task.get("notified_due"):
                 send_native_notification(
-                    "Waktunya Mengerjakan!",
-                    f"Tenggat tiba: {task['title']}",
+                    "Tenggat Waktu Tiba!",
+                    f"Batas waktu habis: {task['title']}",
                     notif_id=task["id"] * 10 + 2,
                 )
                 task["notified_due"] = True
@@ -1080,7 +1233,7 @@ class FlexiPlanApp(App):
         lbl.bind(size=lambda inst, val: setattr(inst, "text_size", (val[0] - dp(10), None)))
         box.add_widget(lbl)
 
-        popup = Popup(title=title, content=box, size_hint=(0.86, None), height=dp(210))
+        popup = Popup(title=title, content=box, size_hint=(0.86, None), height=dp(220))
         btn_ok = StyledButton(
             text="Mengerti",
             font_size=sp(13),
