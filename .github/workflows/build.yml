@@ -44,7 +44,7 @@ jobs:
       - name: Instal Buildozer dan Cython
         run: |
           pip install --upgrade pip setuptools wheel
-          pip install buildozer cython==0.29.36
+          pip install git+https://github.com/kivy/buildozer.git cython==0.29.36
 
       - name: Kompilasi APK dengan Buildozer
         run: buildozer -v android debug
