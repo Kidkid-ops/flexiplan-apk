@@ -44,18 +44,19 @@ jobs:
       - name: Instal Buildozer dan Cython
         run: |
           pip install --upgrade pip setuptools wheel
-          pip install buildozer cython==0.29.36
+          pip install buildozer==1.5.0 cython==0.29.36
           python3 - << 'EOF'
           import pathlib, re, buildozer
           p = pathlib.Path(buildozer.__file__).parent / "targets" / "android.py"
           txt = p.read_text()
           txt2, n = re.subn(
-              r'(\w+)\.startswith\((["\'])build-tools;\2\)',
-              r'(\1.startswith(\2build-tools;\2) and "rc" not in \1)',
+              r'(["\'])build-tools;\1\s+in\s+(\w+)',
+              r'(\1build-tools;\1 in \2 and "rc" not in \2)',
               txt,
           )
+          assert n > 0, "Pola build-tools tidak ditemukan"
           p.write_text(txt2)
-          print(f"Patched build-tools filter: {n} bagian")
+          print(f"Berhasil memfilter build-tools rc: {n} bagian")
           EOF
 
       - name: Kompilasi APK dengan Buildozer
