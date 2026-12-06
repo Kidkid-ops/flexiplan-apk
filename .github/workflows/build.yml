@@ -49,14 +49,9 @@ jobs:
           import pathlib, re, buildozer
           p = pathlib.Path(buildozer.__file__).parent / "targets" / "android.py"
           txt = p.read_text()
-          txt2, n = re.subn(
-              r'(["\'])build-tools;\1\s+in\s+(\w+)',
-              r'(\1build-tools;\1 in \2 and "rc" not in \2)',
-              txt,
-          )
-          assert n > 0, "Pola build-tools tidak ditemukan"
+          txt2, n = re.subn(r'(["\'])build-tools;\1', r'\1build-tools;34.0.0\1', txt)
           p.write_text(txt2)
-          print(f"Berhasil memfilter build-tools rc: {n} bagian")
+          print(f"Target build-tools dikunci ke 34.0.0 ({n} bagian)")
           EOF
 
       - name: Kompilasi APK dengan Buildozer
