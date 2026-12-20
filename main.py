@@ -1588,4 +1588,4 @@ class FlexiPlanApp(App):
 
 
 if __name__ == "__main__":
-    FlexiPlanApp().run()-
+    FlexiPlanApp().run()
